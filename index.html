@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WRL Viewer (Desktop)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font-family: system-ui, sans-serif; }
+  #toolbar {
+    position: absolute; top: 8px; left: 8px; z-index: 10;
+    background: rgba(0,0,0,0.6); padding: 8px 12px; border-radius: 10px;
+    display: flex; gap: 8px; align-items: center;
+  }
+  #fileInput { color: #ddd; }
+  #status { font-size: 12px; opacity: .85; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+  <div id="toolbar">
+    <label>Load WRL: <input type="file" id="fileInput" accept=".wrl,.vrml"></label>
+    <button id="resetBtn">Reset View</button>
+    <span id="status">Ready</span>
+  </div>
+
+  <!-- Local classic (non-module) scripts in app root -->
+  <script src="three.js"></script>
+  <script src="OrbitControls.js"></script>
+  <script src="VRMLLoader.js"></script>
+
+  <script>
+    if (!window.THREE || !THREE.OrbitControls || !THREE.VRMLLoader) {
+      alert("Missing libraries. Ensure three.js, OrbitControls.js, VRMLLoader.js are next to this HTML.");
+    }
+
+    let scene, camera, renderer, controls, currentRoot;
+
+    init();
+    render(); // render-on-demand (no continuous loop)
+
+    function init() {
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x111111);
+
+      camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.001, 2000);
+      camera.position.set(0.3, 0.3, 0.6);
+
+      renderer = new THREE.WebGLRenderer({
+        antialias: false,
+        alpha: false,
+        powerPreference: "high-performance",
+        preserveDrawingBuffer: false
+      });
+      renderer.setPixelRatio(1);
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      document.body.appendChild(renderer.domElement);
+
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = false;     // render-on-demand
+      controls.rotateSpeed = 0.4;
+      controls.zoomSpeed   = 0.4;
+      controls.panSpeed    = 0.4;
+      controls.addEventListener('change', render);
+
+      const dir = new THREE.DirectionalLight(0xffffff, 1.0);
+      dir.position.set(1, 1, 1);
+      scene.add(dir);
+      scene.add(new THREE.AmbientLight(0x666666));
+
+      document.getElementById('fileInput').addEventListener('change', onFileSelect);
+      document.getElementById('resetBtn').addEventListener('click', () => { if (currentRoot) frameObject(currentRoot); render(); });
+      window.addEventListener('resize', onWindowResize);
+    }
+
+    function onFileSelect(ev) {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      setStatus("Loading: " + file.name);
+      const reader = new FileReader();
+      reader.onload = e => {
+        try {
+          loadWRLString(e.target.result);
+          setStatus("Loaded: " + file.name);
+        } catch (err) {
+          console.error(err);
+          setStatus("Error parsing WRL (see console)");
+          alert("Error parsing WRL:\n" + err);
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    function loadWRLString(text) {
+      const loader = new THREE.VRMLLoader();
+
+      // Remove previous model (keep lights)
+      if (currentRoot) {
+        scene.remove(currentRoot);
+        currentRoot.traverse(o => {
+          if (o.geometry) o.geometry.dispose();
+          if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m.dispose());
+        });
+        currentRoot = null;
+      }
+
+      const obj = loader.parse(text);
+
+      // Fast material, single-sided
+      obj.traverse(m => {
+        if (m.isMesh) {
+          m.material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.FrontSide });
+          m.castShadow = m.receiveShadow = false;
+          m.frustumCulled = true;
+        }
+      });
+
+      scene.add(obj);
+      currentRoot = obj;
+      frameObject(obj);
+      render();
+    }
+
+    function frameObject(obj) {
+      const box = new THREE.Box3().setFromObject(obj);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      const diag = size.length() || 1.0;
+      const dist = diag * 0.8;
+
+      camera.position.copy(center).add(new THREE.Vector3(dist, dist, dist));
+      camera.near = Math.max(dist * 0.001, 1e-6);
+      camera.far  = dist * 10.0;
+      camera.updateProjectionMatrix();
+
+      controls.target.copy(center);
+      controls.update();
+    }
+
+    function onWindowResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      render();
+    }
+
+    function setStatus(msg) {
+      const el = document.getElementById('status');
+      if (el) el.textContent = msg;
+    }
+
+    function render() { renderer.render(scene, camera); }
+  </script>
+</body>
+</html>
